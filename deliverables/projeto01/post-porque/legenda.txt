@@ -1,0 +1,15 @@
+Por que Hadjar bateu Verstappen em Yas Marina?
+
+Pole por 0,208 s, com o mesmo carro. Respondemos com o LIMITLINE Performance Method:
+
+IDENTIFY: 64 % da diferença está no setor 3.
+MEASURE: não foi uma volta de sorte. O S3 se repete em 5 de 5 tentativas, e Hadjar fez 3 voltas mais rápidas que a melhor de Verstappen.
+EXPLAIN: dois sinais aparecem: a retomada do acelerador na T9 (4 de 5) e a velocidade na reta T14 → T15 (5 de 5). A frenagem não muda.
+VALIDATE: testamos se esses sinais explicam o tempo perdido. Não dá para afirmar: o custo da saída da T9 muda de sinal entre as tentativas, e o erro de alinhamento é maior que os efeitos.
+COMMUNICATE: Hadjar não venceu numa curva. Venceu no setor 3, tentativa após tentativa. Em que curva exata e por qual causa, a telemetria pública não permite cravar.
+
+Dizer o que não dá para concluir também é parte da análise.
+
+Fonte: FastF1 / F1 Live Timing.
+
+#F1 #Formula1 #AbuDhabiGP #YasMarina #Hadjar #Verstappen #Telemetria #MotorsportAnalytics #LIMITLINE
