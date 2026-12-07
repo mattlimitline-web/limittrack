@@ -10,7 +10,9 @@ motorsport-performance-lab/
 │   ├── config.py           # caminhos do projeto e cache do FastF1
 │   ├── data.py             # calendário, disponibilidade dos dados e carregamento de sessões
 │   ├── telemetry.py        # velocidade, frenagem, acelerador, marchas, curvas e delta de tempo
-│   ├── laps.py             # setores, consistência, stints, classificação × corrida
+│   ├── laps.py             # setores, consistência, stints, classificação × corrida (FastF1, com login)
+│   ├── jolpica.py          # voltas, pit stops, classificação e resultados pela Jolpica (sem login)
+│   ├── pace.py             # consistência, tendência por stint, classificação × corrida (qualquer fonte)
 │   └── plotting.py         # gráficos Matplotlib (estáticos) e Plotly (interativos)
 ├── notebooks/              # análises (uma por tema)
 ├── scripts/                # utilitários (ex.: check_environment.py)
@@ -31,8 +33,15 @@ motorsport-performance-lab/
 | 6 | Velocidade mínima nas curvas | `telemetry.corner_min_speeds` |
 | 7 | Comparação de setores | `laps.sector_comparison` |
 | 8 | Ganhos e perdas por curva | `telemetry.time_delta_by_corner` |
-| 9 | Consistência dos pilotos | `laps.consistency`, `laps.stint_summary` |
-| 10 | Classificação × corrida | `laps.quali_vs_race` |
+| 9 | Consistência dos pilotos | `pace.consistency_table`, `pace.stint_trend` (sem login) · `laps.consistency` (FastF1) |
+| 10 | Classificação × corrida | `pace.quali_vs_race` (sem login) · `laps.quali_vs_race` (FastF1) |
+
+### Notebooks
+
+| Notebook | Fonte | Login F1TV |
+|---|---|---|
+| `01_comparacao_telemetria.ipynb` | F1 Live Timing | **Sim** |
+| `02_ritmo_consistencia_jolpica.ipynb` | Jolpica-F1 | Não |
 
 ## Instalação
 

@@ -110,3 +110,122 @@ def corner_delta_bar(seg: pd.DataFrame, ref: str, comp: str):
     ax.grid(axis="y", alpha=.3)
     fig.tight_layout()
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Ritmo de corrida (dados da Jolpica ou de qualquer tabela Driver/Lap/Seconds)
+# ---------------------------------------------------------------------------
+
+# Paleta categórica validada (ordem fixa, nunca em ciclo). As cores servem para
+# comparar poucos pilotos. As cores oficiais das equipes repetem a mesma cor
+# para os dois pilotos de uma equipe.
+SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+INK, INK_2, GRID, NEUTRAL = "#191919", "#666666", "#e6e6e6", "#8a8a8a"
+
+
+def _style_axes(ax):
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(GRID)
+    ax.tick_params(colors=INK_2)
+    ax.yaxis.label.set_color(INK_2)
+    ax.xaxis.label.set_color(INK_2)
+    ax.grid(color=GRID, linewidth=.6)
+    ax.set_axisbelow(True)
+
+
+def _spread_labels(ys: list[float], min_gap: float) -> list[float]:
+    """Afasta verticalmente os rótulos diretos que ficariam sobrepostos."""
+    order = sorted(range(len(ys)), key=lambda i: ys[i])
+    out = list(ys)
+    for a, b in zip(order, order[1:]):
+        if out[b] - out[a] < min_gap:
+            out[b] = out[a] + min_gap
+    return out
+
+
+def lap_time_evolution(laps: pd.DataFrame, drivers: list[str], neutralized=None,
+                       title: str = "", ylim_pct: float = 1.07):
+    """Tempo de cada volta ao longo da corrida, para até 8 pilotos.
+
+    As voltas de entrada e de saída do box ficam **fora da linha** (ela é
+    interrompida), e cada parada aparece como ▼ no topo. As voltas
+    neutralizadas (inferidas) ficam sombreadas. O eixo y é cortado em
+    ``ylim_pct`` × a volta mais rápida.
+    """
+    if len(drivers) > len(SERIES):
+        raise ValueError("No máximo 8 pilotos por gráfico. Use small multiples.")
+    fig, ax = plt.subplots(figsize=(13, 5.8))
+    fastest = laps["Seconds"].min()
+    top = fastest * ylim_pct
+    bottom = fastest * 0.995
+    if neutralized is not None:
+        for lap in neutralized[neutralized].index:
+            ax.axvspan(lap - .5, lap + .5, color="#f0f0f0", zorder=0)
+    ends = []
+    for i, drv in enumerate(drivers):
+        d = laps[laps["Driver"] == drv].sort_values("Lap")
+        hide = d["InLap"] | d["OutLap"] | (d["Seconds"] > top)
+        ax.plot(d["Lap"], d["Seconds"].mask(hide), color=SERIES[i], linewidth=2, label=drv)
+        pits = d[d["InLap"]]
+        ax.scatter(pits["Lap"], [top] * len(pits), marker="v", s=64, color=SERIES[i],
+                   edgecolor="white", linewidth=1.5, zorder=3, clip_on=False)
+        last = d[~hide].iloc[-1]
+        ends.append((drv, last["Lap"], last["Seconds"]))
+    ys = _spread_labels([e[2] for e in ends], (top - bottom) * 0.035)
+    for (drv, x, _), y in zip(ends, ys):
+        ax.annotate(drv, (x, y), xytext=(6, 0), textcoords="offset points",
+                    va="center", color=INK, fontsize=9)
+    ax.set_ylim(bottom, top)
+    ax.set_xlabel("Volta")
+    ax.set_ylabel("Tempo de volta (s)")
+    ax.legend(loc="upper center", ncol=len(drivers), frameon=False, bbox_to_anchor=(.5, -.12))
+    fig.suptitle(title, x=.06, ha="left", color=INK, fontsize=12)
+    fig.text(.06, .925, "▼ = parada no box (voltas de entrada e saída fora da linha) · "
+             "faixas cinza = voltas neutralizadas, inferidas pelo ritmo do pelotão",
+             fontsize=8, color=INK_2)
+    _style_axes(ax)
+    fig.tight_layout(rect=(0, 0, 1, .9))
+    return fig
+
+
+def clean_lap_distribution(clean: pd.DataFrame, title: str = ""):
+    """Distribuição das voltas limpas de cada piloto (boxplot), ordenada pela mediana.
+
+    Cor única: o nome do piloto no eixo já identifica cada um, então a cor não
+    precisa codificar nada.
+    """
+    order = clean.groupby("Driver")["Seconds"].median().sort_values().index.tolist()
+    data = [clean.loc[clean["Driver"] == d, "Seconds"].to_numpy() for d in order]
+    fig, ax = plt.subplots(figsize=(13, 5.5))
+    ax.boxplot(data, tick_labels=order, widths=.55, patch_artist=True, showfliers=True,
+               boxprops={"facecolor": "#cce3fd", "edgecolor": "#257de0", "linewidth": 1.2},
+               medianprops={"color": "#0e3d7e", "linewidth": 2},
+               whiskerprops={"color": NEUTRAL}, capprops={"color": NEUTRAL},
+               flierprops={"marker": "o", "markersize": 4, "markerfacecolor": NEUTRAL,
+                           "markeredgecolor": "white"})
+    ax.set_ylabel("Tempo de volta (s)")
+    ax.set_title(title, loc="left", color=INK)
+    _style_axes(ax)
+    ax.grid(axis="x", visible=False)
+    fig.tight_layout()
+    return fig
+
+
+def pace_drop_bars(qvr: pd.DataFrame, title: str = ""):
+    """Barras horizontais: diferença entre o ritmo de corrida e a melhor volta da classificação (%)."""
+    d = qvr.sort_values("PaceDrop_pct", ascending=False)
+    labels = [f"{drv} ({src})" if "BestFrom" in d else drv
+              for drv, src in zip(d.index, d.get("BestFrom", d.index))]
+    fig, ax = plt.subplots(figsize=(10, .32 * len(d) + 1.8))
+    ax.barh(labels, d["PaceDrop_pct"], color="#257de0", height=.7)
+    for y, v in enumerate(d["PaceDrop_pct"]):
+        ax.text(v + .03, y, f"{v:.2f}%", va="center", fontsize=8, color=INK_2)
+    ax.set_xlabel("Mediana na corrida vs. melhor volta na classificação (%)\n"
+                  "(Q1)/(Q2)/(Q3) = sessão da melhor volta. Volta do Q1 ou do Q2 = pista menos emborrachada, comparação enviesada")
+    ax.set_title(title, loc="left", color=INK)
+    _style_axes(ax)
+    ax.grid(axis="y", visible=False)
+    fig.tight_layout()
+    return fig
