@@ -377,3 +377,125 @@ def data_quality_flags(tel: pd.DataFrame, min_repeat: int = 3, max_gap_s: float 
                      "To_m": t["Distance"].iloc[i], "Samples": 2,
                      "Detail": f"{gaps.iloc[i]:.2f} s sem amostra"})
     return pd.DataFrame(rows, columns=["Issue", "From_m", "To_m", "Samples", "Detail"])
+
+
+# ---------------------------------------------------------------------------
+# Fases de cada curva e alinhamento de distâncias
+# ---------------------------------------------------------------------------
+
+def to_reference_distance(tel: pd.DataFrame, ref: pd.DataFrame) -> np.ndarray:
+    """Converte a distância de ``tel`` para a escala da volta de referência.
+
+    Usa as mesmas âncoras oficiais de :func:`delta_time` (fim do S1, do S2 e
+    da volta). Assim, um ponto de frenagem do piloto comparado pode ser posto
+    lado a lado com o da referência.
+    """
+    d = tel["Distance"].to_numpy(float)
+    if "sector_end_seconds" in tel.attrs and "sector_end_seconds" in ref.attrs:
+        return np.interp(d, _sector_knots(tel), _sector_knots(ref))
+    return d / d.max() * float(ref["Distance"].max())
+
+
+def corner_phases(tel: pd.DataFrame, min_speed_drop: float = 20.0,
+                  pickup_pct: float = 10.0, full_pct: float = 98.0,
+                  distance: np.ndarray | None = None) -> pd.DataFrame:
+    """Fases de cada curva com frenagem: frear → mínima → retomar → acelerar a fundo.
+
+    Para cada zona de frenagem (segmentos de freio sem aceleração entre eles
+    contam como uma zona só):
+
+    * ``LiftOff_m``: primeira amostra com acelerador abaixo de ``full_pct``
+      antes da frenagem (quando o piloto **tira o pé**). ``SpeedAtLift`` é a
+      velocidade na última amostra com acelerador cheio;
+    * ``BrakeStart_m``: primeira amostra com o freio acionado.
+      ``EntrySpeed`` é a velocidade nesse momento;
+    * ``MinSpeed`` / ``MinSpeed_m``: menor velocidade entre o início da frenagem
+      e a retomada do acelerador;
+    * ``Pickup_m``: primeira amostra, depois de soltar o freio, com acelerador
+      >= ``pickup_pct``. É o momento em que o piloto **volta a acelerar**;
+    * ``FullThrottle_m``: primeira amostra depois da retomada com acelerador
+      >= ``full_pct``;
+    * ``CoastBrakeToPickup_m``: distância entre o início da frenagem e a retomada.
+
+    Args:
+        distance: distâncias alternativas (por exemplo, na escala da volta de
+            referência, vindas de :func:`to_reference_distance`). O padrão é
+            ``tel["Distance"]``.
+
+    Tolerância: as amostras chegam a cada ~0,24 s, então cada ponto tem
+    incerteza de meio intervalo para cada lado (de ~10 m em curva lenta até
+    ~20 m em alta velocidade).
+    """
+    t = tel.reset_index(drop=True).copy()
+    if distance is not None:
+        t["Distance"] = np.asarray(distance, float)
+    brake = t["Brake"].astype(bool).to_numpy()
+    thr = t["Throttle"].to_numpy(float)
+    spd = t["Speed"].to_numpy(float)
+    dist = t["Distance"].to_numpy(float)
+    edges = np.diff(np.concatenate(([0], brake.astype(int), [0])))
+    starts, ends = list(np.where(edges == 1)[0]), list(np.where(edges == -1)[0] - 1)
+    # Junta segmentos de freio sem aceleração entre eles (ex.: soltar e voltar a
+    # frear na mesma curva). Isso conta como uma única frenagem.
+    merged = []
+    for s_, e_ in zip(starts, ends):
+        if merged and thr[merged[-1][1] + 1:s_].max(initial=0) < pickup_pct:
+            merged[-1][1] = e_
+        else:
+            merged.append([s_, e_])
+    rows = []
+    for k, (s, e) in enumerate(merged):
+        nxt = merged[k + 1][0] if k + 1 < len(merged) else len(t)
+        after = np.arange(e + 1, nxt)
+        pick = after[thr[after] >= pickup_pct]
+        if len(pick) == 0:
+            continue
+        p = pick[0]
+        full = after[(after >= p) & (thr[after] >= full_pct)]
+        m = s + int(np.argmin(spd[s:p + 1]))
+        lift = s
+        while lift > 0 and thr[lift - 1] < full_pct:
+            lift -= 1
+        top = lift - 1 if lift > 0 else lift          # última amostra de acelerador cheio
+        if spd[top] - spd[m] < min_speed_drop:
+            continue
+        rows.append({
+            "LiftOff_m": dist[lift], "SpeedAtLift": spd[top],
+            "BrakeStart_m": dist[s], "EntrySpeed": spd[s],
+            "MinSpeed": spd[m], "MinSpeed_m": dist[m],
+            "Pickup_m": dist[p], "FullThrottle_m": dist[full[0]] if len(full) else np.nan,
+            "CoastBrakeToPickup_m": dist[p] - dist[s],
+            "Imputed": bool(t["Imputed"].iloc[s:p + 1].any()) if "Imputed" in t else False,
+        })
+    return pd.DataFrame(rows)
+
+
+def compare_corner_phases(ref_ph: pd.DataFrame, comp_ph: pd.DataFrame, corners: pd.DataFrame | None = None,
+                          max_match_m: float = 80.0) -> pd.DataFrame:
+    """Coloca lado a lado as fases das curvas dos dois pilotos.
+
+    As zonas são casadas pelo ponto de velocidade mínima mais próximo (até
+    ``max_match_m``). As distâncias de ``comp_ph`` já devem estar na escala da
+    referência. As colunas ``*_diff`` são comp − ref: em metros, **positivo =
+    o piloto comparado faz aquilo mais tarde**; em km/h, positivo = mais rápido.
+    """
+    rows = []
+    for _, r in ref_ph.iterrows():
+        gap = (comp_ph["MinSpeed_m"] - r["MinSpeed_m"]).abs()
+        if gap.empty or gap.min() > max_match_m:
+            continue
+        c = comp_ph.loc[gap.idxmin()]
+        row = {"Corner": "", "MinSpeed_m": r["MinSpeed_m"]}
+        if corners is not None and len(corners):
+            labels = corner_labels(corners)
+            j = int(np.argmin(np.abs(corners["Distance"].to_numpy(float) - r["MinSpeed_m"])))
+            row["Corner"] = labels[j]
+        for col in ("LiftOff_m", "BrakeStart_m", "Pickup_m", "FullThrottle_m"):
+            row[f"{col}_ref"], row[f"{col}_cmp"] = r[col], c[col]
+            row[f"{col}_diff"] = c[col] - r[col]
+        for col in ("SpeedAtLift", "EntrySpeed", "MinSpeed"):
+            row[f"{col}_ref"], row[f"{col}_cmp"] = r[col], c[col]
+            row[f"{col}_diff"] = c[col] - r[col]
+        row["DataIssue"] = bool(r["Imputed"] or c["Imputed"])
+        rows.append(row)
+    return pd.DataFrame(rows)

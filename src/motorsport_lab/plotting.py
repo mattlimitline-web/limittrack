@@ -10,6 +10,7 @@ segundo piloto ganha um traço tracejado.
 
 from __future__ import annotations
 
+import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
 import plotly.graph_objects as go
@@ -234,6 +235,96 @@ def pace_drop_bars(qvr: pd.DataFrame, title: str = ""):
         ax.text(v + .03, y, f"{v:.2f}%", va="center", fontsize=8, color=INK_2)
     ax.set_xlabel("Mediana na corrida vs. melhor volta na classificação (%)\n"
                   "(Q1)/(Q2)/(Q3) = sessão da melhor volta. Volta do Q1 ou do Q2 = pista menos emborrachada, comparação enviesada")
+    ax.set_title(title, loc="left", color=INK)
+    _style_axes(ax)
+    ax.grid(axis="y", visible=False)
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Estudo de dois pilotos (companheiros de equipe)
+# ---------------------------------------------------------------------------
+
+def speed_throttle_brake(tels: dict, distances: dict, corners: pd.DataFrame | None = None,
+                         sector_m: list | None = None, xlim: tuple | None = None,
+                         low_quality: list | None = None, title: str = ""):
+    """Velocidade, acelerador e freio de dois pilotos na mesma escala de distância.
+
+    Cores da paleta do projeto (não as da equipe, que seriam iguais para
+    companheiros). As linhas verticais tracejadas marcam o fim dos setores.
+
+    Args:
+        tels: {piloto: telemetria}.
+        distances: {piloto: distância na escala da referência} (veja
+            ``telemetry.to_reference_distance``).
+        sector_m: posições (m) do fim do S1 e do S2.
+        low_quality: lista de (início, fim) em metros para sombrear.
+    """
+    fig, axes = plt.subplots(3, 1, sharex=True, figsize=(14, 8.2),
+                             gridspec_kw={"height_ratios": [3, 1.4, .6]})
+    for i, (drv, tel) in enumerate(tels.items()):
+        d = distances[drv]
+        col = SERIES[i]
+        axes[0].plot(d, tel["Speed"], color=col, linewidth=1.8, label=drv)
+        axes[1].plot(d, tel["Throttle"], color=col, linewidth=1.6)
+        axes[2].step(d, tel["Brake"].astype(float) * (1 - .12 * i), where="post", color=col, linewidth=1.6)
+    for lo, hi in (low_quality or []):
+        for ax in axes:
+            ax.axvspan(lo, hi, color="#fde2e2", zorder=0)
+    for x in ([] if sector_m is None else list(sector_m)):
+        if xlim and not (xlim[0] <= x <= xlim[1]):
+            continue
+        for ax in axes:
+            ax.axvline(x, color=INK_2, linestyle="--", linewidth=.9)
+        axes[0].text(x, axes[0].get_ylim()[1], " fim de setor", fontsize=8, color=INK_2, va="top")
+    if corners is not None:
+        from .telemetry import corner_labels
+        lo_x, hi_x = xlim if xlim else (-np.inf, np.inf)
+        ymin = axes[0].get_ylim()[0]
+        for lab, dd in zip(corner_labels(corners), corners["Distance"]):
+            if lo_x <= dd <= hi_x:
+                axes[0].text(dd, ymin + 2, lab, fontsize=8, ha="center", va="bottom", color=INK_2)
+    axes[0].set_ylabel("Velocidade (km/h)")
+    axes[1].set_ylabel("Acelerador (%)")
+    axes[2].set_ylabel("Freio")
+    axes[2].set_yticks([])
+    axes[-1].set_xlabel("Distância (m), na escala da volta de referência")
+    if xlim:
+        axes[0].set_xlim(*xlim)
+    axes[0].legend(loc="lower right", frameon=False)
+    for ax in axes:
+        _style_axes(ax)
+    fig.suptitle(title, x=.06, ha="left", color=INK, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
+def sector_delta_by_run(runs: pd.DataFrame, ref: str, cmp: str, title: str = ""):
+    """Diferença por setor em cada volta lançada (cmp − ref), lado a lado.
+
+    Uma linha por setor, um ponto por tentativa, com rótulo da tentativa.
+    À direita do zero = ``cmp`` mais lento.
+    """
+    import numpy as np
+    fig, ax = plt.subplots(figsize=(11, 3.8))
+    sectors = ["dSector1", "dSector2", "dSector3"]
+    names = ["S1", "S2", "S3"]
+    for y, col in enumerate(sectors):
+        vals = runs[col].to_numpy()
+        ax.scatter(vals, [y] * len(vals), s=70, color="#257de0", edgecolor="white", linewidth=1.5, zorder=3)
+        slower = int((vals > 0).sum())
+        ax.text(1.01, y, f"{cmp} mais lento em {slower}/{len(vals)}", transform=ax.get_yaxis_transform(),
+                va="center", fontsize=9, color=INK_2)
+        labels = (runs["Part"].fillna("") + " V" + runs["LapNumber"].astype(str)).to_numpy()
+        for k, idx in enumerate(np.argsort(vals)):      # alterna acima/abaixo para não sobrepor
+            ax.annotate(labels[idx], (vals[idx], y), xytext=(0, 9 if k % 2 == 0 else -15),
+                        textcoords="offset points", ha="center", fontsize=7, color=INK_2)
+    ax.axvline(0, color=INK_2, linewidth=1)
+    ax.set_yticks(range(3), names)
+    ax.set_ylim(-.6, 2.6)
+    ax.invert_yaxis()
+    ax.set_xlabel(f"Diferença no setor (s): {cmp} − {ref}  (→ {cmp} mais lento)")
     ax.set_title(title, loc="left", color=INK)
     _style_axes(ax)
     ax.grid(axis="y", visible=False)

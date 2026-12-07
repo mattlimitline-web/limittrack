@@ -42,6 +42,7 @@ motorsport-performance-lab/
 |---|---|---|
 | `01_comparacao_telemetria.ipynb` | F1 Live Timing | **Sim** |
 | `02_ritmo_consistencia_jolpica.ipynb` | Jolpica-F1 | Não |
+| `03_projeto01_hadjar_verstappen.ipynb` | F1 Live Timing | **Sim**: estudo completo (Projeto 01) |
 
 ## Instalação
 

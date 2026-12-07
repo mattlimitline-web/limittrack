@@ -89,3 +89,24 @@ def test_delta_with_sector_anchors_matches_official():
     for a, (sr, sc) in zip(dl.attrs["anchors_m"][1:3], zip(ref.attrs["sector_end_seconds"],
                                                            comp.attrs["sector_end_seconds"])):
         assert np.interp(a, dl["Distance"], dl["Delta"]) == pytest.approx(sc - sr, abs=2e-3)
+
+
+def test_corner_phases_and_merged_brake_segments():
+    """Uma curva sintética: tira o pé, freia (com uma soltura breve), mínima, retoma."""
+    n = 60
+    d = np.linspace(0, 590, n)
+    speed = np.interp(d, [0, 200, 300, 400, 590], [300, 300, 100, 100, 250])
+    thr = np.where(d < 195, 100.0, 0.0)
+    thr[(d >= 400) & (d < 450)] = 30.0
+    thr[d >= 450] = 100.0
+    brake = (d >= 200) & (d < 320)
+    brake[(d >= 250) & (d < 260)] = False        # soltura breve, sem acelerar
+    tel = pd.DataFrame({"Distance": d, "Speed": speed, "Throttle": thr, "Brake": brake,
+                        "Seconds": d / 50, "Imputed": False})
+    ph = T.corner_phases(tel)
+    assert len(ph) == 1                                   # os dois segmentos viram uma zona
+    row = ph.iloc[0]
+    assert row["BrakeStart_m"] == pytest.approx(200, abs=10)
+    assert row["Pickup_m"] == pytest.approx(400, abs=10)
+    assert row["FullThrottle_m"] == pytest.approx(450, abs=10)
+    assert row["MinSpeed"] == pytest.approx(100, abs=1)

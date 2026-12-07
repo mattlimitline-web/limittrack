@@ -136,3 +136,44 @@ def quali_vs_race(quali_laps, race_laps, drivers: list[str], threshold: float = 
         rows.append({"Driver": drv, "QualiBest": qt, "RacePaceMedian": r.median(),
                      "RaceBest": r.min(), "RaceCleanLaps": len(r), "PaceDrop_s": r.median() - qt})
     return pd.DataFrame(rows).set_index("Driver").sort_values("PaceDrop_s")
+
+
+# ---------------------------------------------------------------------------
+# Comparação volta a volta (classificação)
+# ---------------------------------------------------------------------------
+
+def paired_push_laps(session, ref: str, cmp: str) -> pd.DataFrame:
+    """Pareia as voltas lançadas de dois pilotos pelo número da volta.
+
+    Na classificação, companheiros de equipe costumam sair juntos, então a
+    volta de mesmo número é a mesma tentativa (run) dos dois. Só entram
+    voltas válidas (com tempo e sem entrada no box) feitas pelos dois.
+
+    Retorna a parte da classificação (Q1, Q2, Q3), os tempos e as diferenças
+    ``d*`` = cmp − ref (positivo = ``cmp`` mais lento).
+    """
+    parts = {}
+    try:
+        for name, q in zip(("Q1", "Q2", "Q3"), session.laps.split_qualifying_sessions()):
+            if q is not None:
+                for n in q.pick_drivers(ref)["LapNumber"]:
+                    parts[n] = name
+    except Exception:
+        pass
+    def valid(drv):
+        laps = session.laps.pick_drivers(drv).pick_wo_box()
+        if "Deleted" in laps.columns:   # pode vir vazia (None); pick_not_deleted falha nesse caso
+            laps = laps[laps["Deleted"].fillna(False).astype(bool) == False]  # noqa: E712
+        return laps
+    a, b = valid(ref), valid(cmp)
+    cols = ["LapNumber", "LapTime"] + SECTORS
+    m = pd.merge(a[cols], b[cols], on="LapNumber", suffixes=("_ref", "_cmp")).dropna()
+    best = min(m["LapTime_ref"].min(), m["LapTime_cmp"].min())
+    m = m[(m["LapTime_ref"] <= best * 1.07) & (m["LapTime_cmp"] <= best * 1.07)]   # só voltas lançadas
+    out = pd.DataFrame({"LapNumber": m["LapNumber"].astype(int),
+                        "Part": m["LapNumber"].map(parts)})
+    for c in ["LapTime"] + SECTORS:
+        out[f"{c}_ref"] = _seconds(m[f"{c}_ref"])
+        out[f"{c}_cmp"] = _seconds(m[f"{c}_cmp"])
+        out[f"d{c.replace('Time', '')}"] = out[f"{c}_cmp"] - out[f"{c}_ref"]
+    return out.reset_index(drop=True)
