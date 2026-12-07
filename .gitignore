@@ -1,0 +1,32 @@
+# Ambiente virtual
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Cache do FastF1 (dados baixados) — pode ter vários GB
+data/cache/*
+!data/cache/.gitkeep
+
+# Saídas geradas (gráficos/tabelas são reproduzíveis a partir do código)
+outputs/figures/*
+outputs/tables/*
+!outputs/figures/.gitkeep
+!outputs/tables/.gitkeep
+
+# Credenciais — NUNCA versionar
+.env
+*.env
+!.env.example
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+.vscode/

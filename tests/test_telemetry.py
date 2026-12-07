@@ -1,0 +1,76 @@
+"""Testes dos cálculos de telemetria.
+
+ATENÇÃO: estes testes usam telemetria **sintética**, criada à mão com
+resultado conhecido. O objetivo é só verificar a matemática das funções.
+Esses dados não representam nenhum carro, piloto ou circuito real.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from motorsport_lab import telemetry as T
+
+
+def synthetic_lap(speed_kmh: np.ndarray, length_m: float = 1000.0, n: int = 201) -> pd.DataFrame:
+    """Volta sintética: velocidade dada sobre uma grade de distância."""
+    d = np.linspace(0, length_m, n)
+    v = np.interp(d, np.linspace(0, length_m, len(speed_kmh)), speed_kmh)
+    dt = np.diff(d) / (v[:-1] / 3.6)
+    secs = np.concatenate(([0.0], np.cumsum(dt)))
+    return pd.DataFrame({"Distance": d, "Seconds": secs, "Speed": v,
+                         "Throttle": np.where(v > 150, 100.0, 40.0),
+                         "Brake": np.zeros(n, dtype=bool), "nGear": np.where(v > 150, 8, 4)})
+
+
+def test_delta_constant_speed():
+    ref = synthetic_lap(np.array([180.0, 180.0]))   # 50 m/s
+    comp = synthetic_lap(np.array([144.0, 144.0]))  # 40 m/s
+    dl = T.delta_time(ref, comp, step_m=10)
+    # Em 990 m: ref = 19,8 s, comp = 24,75 s → delta = 4,95 s
+    assert dl["Delta"].iloc[-1] == pytest.approx(990 / 40 - 990 / 50, rel=1e-6)
+    assert (dl["Delta"].diff().dropna() >= 0).all()
+
+
+def test_resample_keeps_discrete_values():
+    lap = synthetic_lap(np.array([100.0, 200.0, 100.0]))
+    r = T.resample_on_distance(lap, 7.0)
+    assert set(r["nGear"].unique()) <= {4, 8}
+
+
+def test_braking_zones_detection():
+    lap = synthetic_lap(np.array([300.0, 300.0, 80.0, 250.0]))
+    lap["Brake"] = (lap["Distance"] > 400) & (lap["Distance"] < 660)
+    zones = T.braking_zones(lap)
+    assert len(zones) == 1
+    assert zones.iloc[0]["BrakeStart_m"] == pytest.approx(405, abs=5)
+    assert zones.iloc[0]["SpeedDrop"] > 150
+
+
+def test_braking_ignores_small_lifts():
+    lap = synthetic_lap(np.array([200.0, 195.0, 200.0]))
+    lap["Brake"] = (lap["Distance"] > 450) & (lap["Distance"] < 550)
+    assert T.braking_zones(lap, min_speed_drop=20).empty
+
+
+def test_gear_and_throttle_sum_to_100():
+    lap = synthetic_lap(np.array([100.0, 250.0, 100.0]))
+    assert T.gear_usage(lap)["DistancePct"].sum() == pytest.approx(100)
+    s = T.throttle_summary(lap)
+    assert s["full_throttle_pct"] + s["partial_throttle_pct"] + s["no_throttle_pct"] == pytest.approx(100)
+
+
+def test_corner_min_speed_and_segments():
+    lap = synthetic_lap(np.array([250.0, 90.0, 250.0, 120.0, 250.0]))
+    corners = pd.DataFrame({"Number": [1, 2], "Letter": ["", ""], "Distance": [250.0, 750.0]})
+    mins = T.corner_min_speeds(lap, corners)
+    assert mins["Corner"].tolist() == ["T1", "T2"]
+    assert mins.iloc[0]["MinSpeed"] == pytest.approx(90, abs=1)
+    slow = lap.copy()
+    slow["Speed"] = slow["Speed"] * 0.95
+    slow["Seconds"] = slow["Seconds"] / 0.95
+    dl = T.delta_time(lap, slow, 5)
+    seg = T.time_delta_by_corner(dl, corners)
+    # a soma dos trechos tem que ser igual ao delta total
+    assert seg["SegmentDelta"].sum() == pytest.approx(dl["Delta"].iloc[-1], rel=1e-6)
+    assert (seg["SegmentDelta"] > 0).all()

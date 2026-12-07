@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "motorsport-performance-lab"
+version = "0.1.0"
+description = "Análise de performance e telemetria da Fórmula 1 com FastF1."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastf1>=3.10",
+    "pandas>=2.2.2",
+    "numpy>=2.0",
+    "matplotlib>=3.8.4",
+    "plotly>=5.0",
+]
+
+[project.optional-dependencies]
+notebooks = ["jupyterlab", "ipykernel"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,138 @@
+"""Análises a partir dos tempos de volta: setores, consistência e qualificação × corrida.
+
+Filtragem das voltas
+--------------------
+Uma volta com Safety Car, de entrada ou saída dos boxes, ou com tempo
+anulado distorce as médias. A função :func:`clean_laps` documenta os filtros
+usados para que qualquer resultado possa ser reproduzido:
+
+* ``pick_wo_box()``: tira as voltas de entrada e saída dos boxes;
+* ``pick_track_status("1")``: só voltas com pista totalmente livre (bandeira verde);
+* ``pick_quicklaps(threshold)``: só voltas até ``threshold`` × a volta mais rápida
+  (padrão do FastF1: 107 %);
+* remove voltas com ``Deleted == True`` (limite de pista), quando a coluna existe.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+
+SECTORS = ["Sector1Time", "Sector2Time", "Sector3Time"]
+
+
+def _seconds(s: pd.Series) -> pd.Series:
+    return s.dt.total_seconds()
+
+
+def clean_laps(laps, threshold: float = 1.07):
+    """Aplica os filtros descritos no módulo e retorna um ``fastf1.core.Laps``."""
+    out = laps.pick_wo_box().pick_track_status("1").pick_quicklaps(threshold)
+    if "Deleted" in out.columns:
+        out = out[out["Deleted"].fillna(False) == False]  # noqa: E712
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Setores
+# ---------------------------------------------------------------------------
+
+def sector_comparison(laps, drivers: list[str]) -> pd.DataFrame:
+    """Compara os setores da volta mais rápida de cada piloto.
+
+    Também calcula a "volta ideal" (soma dos melhores setores de cada piloto
+    na sessão), que mostra quanto tempo ficou na mesa. Ela não é uma volta
+    que realmente aconteceu.
+    """
+    rows = []
+    for drv in drivers:
+        d = laps.pick_drivers(drv)
+        fastest = d.pick_fastest()
+        if fastest is None:
+            continue
+        row = {"Driver": drv, "LapTime": fastest["LapTime"].total_seconds()}
+        for i, s in enumerate(SECTORS, 1):
+            row[f"S{i}"] = fastest[s].total_seconds()
+            row[f"BestS{i}"] = _seconds(d[s]).min()
+        row["IdealLap"] = sum(row[f"BestS{i}"] for i in (1, 2, 3))
+        row["IdealGap"] = row["LapTime"] - row["IdealLap"]
+        rows.append(row)
+    df = pd.DataFrame(rows).set_index("Driver")
+    for i in (1, 2, 3):
+        df[f"S{i}_gap"] = df[f"S{i}"] - df[f"S{i}"].min()
+    return df
+
+
+# ---------------------------------------------------------------------------
+# Consistência
+# ---------------------------------------------------------------------------
+
+def consistency(laps, drivers: list[str] | None = None, threshold: float = 1.07) -> pd.DataFrame:
+    """Métricas de consistência sobre as voltas limpas de cada piloto.
+
+    * ``StdDev``: desvio padrão (s). É sensível a voltas atípicas.
+    * ``IQR``: intervalo interquartil (s). É mais robusto a voltas atípicas.
+    * ``CV_pct``: coeficiente de variação (desvio / média × 100).
+
+    Atenção: em corrida, desgaste de pneu, consumo de combustível e tráfego
+    também mudam o tempo de volta. Uma variação maior **não** quer dizer, por
+    si só, que o piloto é menos consistente. Compare stints com o mesmo
+    composto e interprete com cuidado.
+    """
+    cl = clean_laps(laps, threshold)
+    drivers = drivers or sorted(cl["Driver"].dropna().unique())
+    rows = []
+    for drv in drivers:
+        t = _seconds(cl.pick_drivers(drv)["LapTime"]).dropna()
+        if len(t) < 3:
+            continue
+        rows.append({"Driver": drv, "Laps": len(t), "Mean": t.mean(), "Median": t.median(),
+                     "StdDev": t.std(), "IQR": t.quantile(.75) - t.quantile(.25),
+                     "CV_pct": t.std() / t.mean() * 100})
+    return pd.DataFrame(rows).set_index("Driver").sort_values("IQR")
+
+
+def stint_summary(laps, driver: str, threshold: float = 1.07) -> pd.DataFrame:
+    """Resumo por stint (composto, número de voltas, média, mediana e tendência).
+
+    ``Trend_s_per_lap`` é a inclinação de uma reta (mínimos quadrados) do
+    tempo de volta em função da idade do pneu. É uma medida **observada** da
+    evolução do ritmo. Dizer que ela vem de degradação do pneu, de combustível
+    ou de gestão é uma **hipótese**.
+    """
+    cl = clean_laps(laps, threshold).pick_drivers(driver)
+    rows = []
+    for stint, g in cl.groupby("Stint"):
+        t = _seconds(g["LapTime"])
+        x = g["TyreLife"].astype(float)
+        mask = t.notna() & x.notna()
+        trend = (pd.Series(t[mask]).cov(x[mask]) / x[mask].var()) if mask.sum() >= 3 else float("nan")
+        rows.append({"Stint": int(stint), "Compound": g["Compound"].iloc[0], "Laps": int(mask.sum()),
+                     "Mean": t.mean(), "Median": t.median(), "Trend_s_per_lap": trend})
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# Classificação × corrida
+# ---------------------------------------------------------------------------
+
+def quali_vs_race(quali_laps, race_laps, drivers: list[str], threshold: float = 1.07) -> pd.DataFrame:
+    """Compara a melhor volta na classificação com o ritmo de corrida.
+
+    ``RacePaceMedian`` é a mediana das voltas limpas de corrida.
+    ``PaceDrop_s`` = ritmo de corrida − melhor volta da classificação.
+
+    A diferença é **esperada**, porque na corrida o carro sai com combustível
+    alto e o pneu se desgasta. O valor útil é a comparação **entre pilotos**:
+    quem perde menos entre a classificação e a corrida.
+    """
+    clean_race = clean_laps(race_laps, threshold)
+    rows = []
+    for drv in drivers:
+        q = quali_laps.pick_drivers(drv).pick_fastest()
+        r = _seconds(clean_race.pick_drivers(drv)["LapTime"]).dropna()
+        if q is None or r.empty:
+            continue
+        qt = q["LapTime"].total_seconds()
+        rows.append({"Driver": drv, "QualiBest": qt, "RacePaceMedian": r.median(),
+                     "RaceBest": r.min(), "RaceCleanLaps": len(r), "PaceDrop_s": r.median() - qt})
+    return pd.DataFrame(rows).set_index("Driver").sort_values("PaceDrop_s")
