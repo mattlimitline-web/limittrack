@@ -1,0 +1,18 @@
+Hadjar × Verstappen: onde nascem os 0,208 s?
+
+Na classificação do GP de Abu Dhabi 2026, Hadjar fez a pole e Verstappen ficou em 4º. Mesmo carro, mesma sessão, pneu macio.
+
+O que os dados mostram:
+• 64 % da diferença da volta mais rápida está no setor 3.
+• O S3 se repete: Verstappen foi mais lento ali nas 5 tentativas pareadas.
+• Na T9, ele volta a acelerar depois em 4 de 5 tentativas.
+• Entre a T14 e a T15, a velocidade média dele é menor em 5 de 5.
+• Frenagem: nenhuma diferença acima da tolerância.
+
+O que ainda é hipótese: traçado, equilíbrio do carro na saída ou uso de energia. Os dados públicos não separam essas causas.
+
+Não é sobre quem é melhor. É sobre onde a diferença aparece.
+
+Fonte: FastF1 / F1 Live Timing.
+
+#F1 #Formula1 #AbuDhabiGP #Telemetria #DataAnalysis #MotorsportAnalytics #LIMITLINE

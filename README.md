@@ -103,3 +103,15 @@ pytest
 ```
 
 Os testes usam telemetria **sintética**, com resultado conhecido, só para validar a matemática.
+
+## LIMITLINE · Projeto 01 (Hadjar × Verstappen)
+
+Identidade visual em `brand/` (veja `brand/README.md`). Entregáveis em `deliverables/projeto01/`:
+
+```bash
+python scripts/projeto01_figuras.py      # gráficos no estilo LIMITLINE (tema escuro e claro)
+python scripts/projeto01_instagram.py    # carrossel de 6 slides 1080×1350 (precisa de Node + Playwright)
+python scripts/projeto01_relatorio.py    # relatório técnico em HTML
+```
+
+Todos os números saem das tabelas geradas pelo notebook 03; nenhum é digitado à mão.
