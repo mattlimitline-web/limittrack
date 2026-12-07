@@ -38,20 +38,78 @@ TELEMETRY_COLUMNS = ["Distance", "Time", "Speed", "Throttle", "Brake", "nGear", 
 # Preparação
 # ---------------------------------------------------------------------------
 
-def lap_telemetry(lap) -> pd.DataFrame:
-    """Extrai a telemetria do carro de uma volta, com distância e tempo em segundos.
+def _frozen_speed_mask(tel: pd.DataFrame, min_repeat: int = 3, max_speed: float = 230.0) -> np.ndarray:
+    """Marca amostras com velocidade "travada" (ver :func:`data_quality_flags`)."""
+    mask = np.zeros(len(tel), dtype=bool)
+    run = (tel["Speed"].diff() != 0).cumsum()
+    for _, g in tel.groupby(run):
+        implausible = g["nGear"].nunique() > 1 or g["Speed"].iloc[0] < max_speed
+        if len(g) >= min_repeat and (g["Throttle"] > 95).all() and implausible:
+            mask[g.index[1:]] = True          # a 1ª amostra do trecho é considerada válida
+    return mask
 
-    Args:
-        lap: um ``fastf1.core.Lap`` (ex.: ``session.laps.pick_drivers("VER").pick_fastest()``).
 
-    Returns:
-        DataFrame com ``Distance`` (m), ``Seconds`` (s desde o início da volta)
-        e os canais disponíveis.
+def lap_telemetry(lap, repair_frozen_speed: bool = True) -> pd.DataFrame:
+    """Telemetria do carro numa volta, ancorada no início e no fim oficial da volta.
+
+    Etapas:
+
+    1. Lê ``lap.get_car_data()``. São só os dados reais do carro, sem interpolação.
+    2. Se ``repair_frozen_speed``: substitui a velocidade "travada" (mesmo valor
+       repetido enquanto o carro sobe de marcha acelerando a fundo) por uma
+       interpolação linear entre as amostras válidas vizinhas. Essas amostras
+       ficam com ``Imputed = True``. **Elas são estimativas, não medições.**
+    3. Calcula ``Distance`` integrando a velocidade (regra do trapézio).
+    4. Acrescenta âncoras em ``Seconds = 0`` e em ``Seconds = LapTime``, com a
+       distância extrapolada até a linha de chegada.
+    5. Guarda os tempos oficiais do fim do S1 e do S2 em
+       ``attrs["sector_end_seconds"]``, para o alinhamento em :func:`delta_time`.
+
+    A posição X/Y também foi testada para medir a distância. Nos dados
+    públicos ela foi **menos precisa** (erro de até ~0,18 s nos fins de setor,
+    em 4 duplas do Q de Abu Dhabi 2026), então não é usada.
     """
-    tel = lap.get_car_data().add_distance()
-    cols = [c for c in TELEMETRY_COLUMNS if c in tel.columns]
+    tel = lap.get_car_data()
+    cols = [c for c in TELEMETRY_COLUMNS if c in tel.columns and c != "Distance"]
     out = pd.DataFrame(tel[cols]).reset_index(drop=True)
     out["Seconds"] = out["Time"].dt.total_seconds()
+    for c in ("Speed", "Throttle", "RPM"):
+        if c in out:
+            out[c] = out[c].astype(float)
+    out["Imputed"] = False
+    if repair_frozen_speed:
+        bad = _frozen_speed_mask(out)
+        if bad.any():
+            good = ~bad
+            out.loc[bad, "Speed"] = np.interp(out.loc[bad, "Seconds"], out.loc[good, "Seconds"],
+                                              out.loc[good, "Speed"])
+            out["Imputed"] = bad
+
+    lap_time = lap["LapTime"].total_seconds()
+    v = out["Speed"].to_numpy() / 3.6
+    t = out["Seconds"].to_numpy()
+    dist = np.concatenate(([0.0], np.cumsum((v[1:] + v[:-1]) / 2 * np.diff(t))))
+    dist += v[0] * t[0]                                     # trecho antes da 1ª amostra
+    out["Distance"] = dist
+    end_dist = dist[-1] + v[-1] * max(lap_time - t[-1], 0.0)
+
+    start_row, end_row = out.iloc[0].copy(), out.iloc[-1].copy()
+    start_row["Seconds"], start_row["Distance"] = 0.0, 0.0
+    end_row["Seconds"], end_row["Distance"] = lap_time, end_dist
+    out = pd.concat([start_row.to_frame().T, out, end_row.to_frame().T], ignore_index=True)
+    out = out[out["Seconds"] <= lap_time].reset_index(drop=True)
+    for c in ("Distance", "Seconds", "Speed", "Throttle", "RPM"):
+        if c in out:
+            out[c] = out[c].astype(float)
+    out["Imputed"] = out["Imputed"].astype(bool)
+    out["RelDistance"] = out["Distance"] / end_dist
+    try:
+        s1 = lap["Sector1Time"].total_seconds()
+        s2 = s1 + lap["Sector2Time"].total_seconds()
+        if np.isfinite(s1) and np.isfinite(s2):
+            out.attrs["sector_end_seconds"] = [s1, s2]
+    except (KeyError, AttributeError):
+        pass
     return out
 
 
@@ -85,24 +143,57 @@ def resample_on_distance(tel: pd.DataFrame, step_m: float = 5.0,
 # Comparação entre duas voltas
 # ---------------------------------------------------------------------------
 
+def _sector_knots(tel: pd.DataFrame) -> np.ndarray:
+    ends = tel.attrs["sector_end_seconds"]
+    pos = np.interp(ends, tel["Seconds"].to_numpy(float), tel["Distance"].to_numpy(float))
+    return np.array([0.0, *pos, float(tel["Distance"].max())])
+
+
 def delta_time(ref: pd.DataFrame, comp: pd.DataFrame, step_m: float = 5.0) -> pd.DataFrame:
     """Diferença de tempo acumulada ao longo da volta (comp − ref).
 
     Delta positivo = ``comp`` está **atrás** de ``ref`` naquele ponto.
     Negativo = ``comp`` está à frente.
 
-    As duas voltas são cortadas na menor das distâncias totais, porque
-    trajetórias diferentes geram distâncias integradas ligeiramente diferentes.
+    Alinhamento
+    -----------
+    A distância integrada difere um pouco de piloto para piloto. Para que esse
+    erro não se acumule, as voltas são alinhadas com âncoras oficiais:
+
+    * início (0 s) e fim da volta (``LapTime``), sempre;
+    * fim do S1 e do S2, quando os dois têm tempos de setor válidos.
+
+    Entre as âncoras, a posição de ``comp`` é mapeada de forma linear para a
+    escala de ``ref``. O delta é **exato nas âncoras** (bate com a
+    cronometragem oficial). Entre elas, é uma estimativa feita pela telemetria.
     """
-    end = min(ref["Distance"].max(), comp["Distance"].max())
-    r = resample_on_distance(ref, step_m, end)
-    c = resample_on_distance(comp, step_m, end)
-    return pd.DataFrame({
-        "Distance": r["Distance"],
-        "SpeedRef": r["Speed"],
-        "SpeedComp": c["Speed"],
-        "Delta": c["Seconds"] - r["Seconds"],
+    use_sectors = "sector_end_seconds" in ref.attrs and "sector_end_seconds" in comp.attrs
+    ref_len = float(ref["Distance"].max())
+    if use_sectors:
+        ref_knots = _sector_knots(ref)
+        comp_knots = _sector_knots(comp)
+        ref_pos = ref["Distance"].to_numpy(float)
+        comp_pos = np.interp(comp["Distance"].to_numpy(float), comp_knots, ref_knots)
+    else:
+        ref_knots = np.array([0.0, ref_len])
+        ref_pos = ref["RelDistance"].to_numpy(float) * ref_len
+        comp_pos = comp["RelDistance"].to_numpy(float) * ref_len
+    grid = np.append(np.arange(0.0, ref_len, step_m), ref_len)
+
+    def on_grid(pos, values):
+        order = np.argsort(pos, kind="stable")
+        pos, values = pos[order], np.asarray(values, float)[order]
+        keep = np.concatenate(([True], np.diff(pos) > 0))
+        return np.interp(grid, pos[keep], values[keep])
+
+    out = pd.DataFrame({
+        "Distance": grid,
+        "SpeedRef": on_grid(ref_pos, ref["Speed"]),
+        "SpeedComp": on_grid(comp_pos, comp["Speed"]),
+        "Delta": on_grid(comp_pos, comp["Seconds"]) - on_grid(ref_pos, ref["Seconds"]),
     })
+    out.attrs["anchors_m"] = list(ref_knots)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -177,16 +268,27 @@ def corner_labels(corners: pd.DataFrame) -> list[str]:
 
 def corner_min_speeds(tel: pd.DataFrame, corners: pd.DataFrame,
                       window_m: float = 100.0) -> pd.DataFrame:
-    """Velocidade mínima numa janela de ±``window_m`` em volta de cada curva.
+    """Velocidade mínima perto de cada curva.
 
-    ``corners`` vem de ``session.get_circuit_info().corners``, onde a coluna
-    ``Distance`` dá a posição de cada curva na volta de referência do circuito.
-    A janela compensa pequenas diferenças entre essa distância e a distância
-    integrada da volta analisada.
+    A janela de cada curva vai até ``window_m`` metros para cada lado, mas
+    **para no ponto médio até a curva vizinha**. Assim, curvas próximas (por
+    exemplo, T6 e T7) não pegam o mesmo ponto de mínima. Quando uma curva não
+    tem mínimo local próprio (as duas fazem parte de uma mesma frenagem), elas
+    podem mostrar valores parecidos.
+
+    ``corners`` vem de ``session.get_circuit_info().corners``. A coluna
+    ``Distance`` dá a posição de cada curva numa volta de referência do
+    circuito. Pequenas diferenças para a distância desta volta são esperadas.
     """
+    c = corners.sort_values("Distance").reset_index(drop=True)
+    d = c["Distance"].to_numpy(float)
+    mids = (d[:-1] + d[1:]) / 2
+    lo = np.concatenate(([-np.inf], mids))
+    hi = np.concatenate((mids, [np.inf]))
     rows = []
-    for label, dist in zip(corner_labels(corners), corners["Distance"]):
-        seg = tel[(tel["Distance"] >= dist - window_m) & (tel["Distance"] <= dist + window_m)]
+    for label, dist, a, b in zip(corner_labels(c), d, lo, hi):
+        a, b = max(a, dist - window_m), min(b, dist + window_m)
+        seg = tel[(tel["Distance"] >= a) & (tel["Distance"] <= b)]
         if seg.empty:
             continue
         i = seg["Speed"].idxmin()
@@ -197,32 +299,81 @@ def corner_min_speeds(tel: pd.DataFrame, corners: pd.DataFrame,
     return pd.DataFrame(rows)
 
 
-def time_delta_by_corner(delta: pd.DataFrame, corners: pd.DataFrame) -> pd.DataFrame:
+def time_delta_by_corner(delta: pd.DataFrame, corners: pd.DataFrame,
+                         align_error_m: float = 10.0) -> pd.DataFrame:
     """Ganho ou perda de tempo em cada trecho da pista associado a uma curva.
 
     A pista é dividida em trechos cujos limites são os pontos médios entre
     curvas consecutivas. Cada trecho recebe o nome da curva que contém, e
-    inclui a frenagem, o ápice e a saída.
+    inclui a frenagem, o ápice e a saída. O trecho final ("Finish") é somado
+    à última curva.
 
-    ``SegmentDelta`` > 0 quer dizer que o piloto comparado **perdeu** tempo
-    naquele trecho em relação à referência.
+    ``SegmentDelta`` > 0 quer dizer que o piloto comparado **perdeu** tempo no
+    trecho.
 
-    O trecho antes da primeira curva e depois da última aparecem como
-    "Start" e "Finish".
+    Incerteza
+    ---------
+    O alinhamento entre as duas voltas tem um erro típico de ``align_error_m``
+    metros. Esse valor vem da variação do comprimento integrado dos setores
+    entre pilotos, observada no Q de Abu Dhabi 2026. Um erro de posição custa
+    mais tempo onde o carro está lento, então::
+
+        Uncertainty_s ≈ 2 × align_error_m / velocidade mínima no trecho (m/s)
+
+    (o fator 2 é porque o erro afeta as duas pontas do trecho).
+    ``Reliable`` = |SegmentDelta| > Uncertainty_s.
     """
     c = corners.sort_values("Distance").reset_index(drop=True)
     labels = corner_labels(c)
     dists = c["Distance"].to_numpy(dtype=float)
     mids = (dists[:-1] + dists[1:]) / 2
     total = float(delta["Distance"].max())
-    bounds = np.concatenate(([0.0], [dists[0] - (mids[0] - dists[0]) if len(mids) else dists[0]],
-                             mids, [min(total, dists[-1] + 150.0)], [total]))
-    names = ["Start"] + labels + ["Finish"]
+    first_lo = dists[0] - (mids[0] - dists[0]) if len(mids) else dists[0]
+    bounds = np.concatenate(([0.0], [max(first_lo, 0.0)], mids, [total]))
+    names = ["Start"] + labels
     d, dt = delta["Distance"].to_numpy(), delta["Delta"].to_numpy()
+    v = np.minimum(delta["SpeedRef"].to_numpy(), delta["SpeedComp"].to_numpy()) / 3.6
     rows = []
-    for name, a, b in zip(names, bounds[:-1], bounds[1:]):
-        if b <= a:
+    for name, lo, hi in zip(names, bounds[:-1], bounds[1:]):
+        if hi <= lo:
             continue
-        da, db = np.interp(a, d, dt), np.interp(b, d, dt)
-        rows.append({"Segment": name, "From_m": a, "To_m": b, "SegmentDelta": db - da})
+        m = (d >= lo) & (d <= hi)
+        unc = 2 * align_error_m / max(float(v[m].min()), 1.0)
+        seg = float(np.interp(hi, d, dt) - np.interp(lo, d, dt))
+        rows.append({"Segment": name, "From_m": lo, "To_m": hi, "SegmentDelta": seg,
+                     "Uncertainty_s": unc, "Reliable": abs(seg) > unc})
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# Qualidade dos dados
+# ---------------------------------------------------------------------------
+
+def data_quality_flags(tel: pd.DataFrame, min_repeat: int = 3, max_gap_s: float = 0.6) -> pd.DataFrame:
+    """Aponta trechos da telemetria com dados pouco confiáveis.
+
+    * **Velocidade travada (imputada):** amostras que :func:`lap_telemetry`
+      substituiu por interpolação (``Imputed``). O critério é ``min_repeat`` ou
+      mais amostras com a mesma velocidade, acelerador acima de 95 % **e**
+      troca de marcha para cima no meio do trecho (ou velocidade abaixo de
+      230 km/h). Velocidade constante na velocidade máxima de uma reta é
+      normal e não é marcada.
+    * **Intervalo longo:** mais de ``max_gap_s`` segundos sem amostra.
+
+    Esses trechos não devem ser usados para conclusões finas.
+    """
+    t = tel.iloc[1:-1].reset_index(drop=True)      # sem as âncoras
+    rows = []
+    if "Imputed" in t:
+        run = (t["Imputed"] != t["Imputed"].shift()).cumsum()
+        for _, g in t[t["Imputed"]].groupby(run[t["Imputed"]]):
+            i0 = max(g.index[0] - 1, 0)
+            rows.append({"Issue": "velocidade travada (imputada)", "From_m": t["Distance"].iloc[i0],
+                         "To_m": g["Distance"].iloc[-1], "Samples": len(g) + 1,
+                         "Detail": "velocidade substituída por interpolação"})
+    gaps = t["Seconds"].diff()
+    for i in np.where(gaps > max_gap_s)[0]:
+        rows.append({"Issue": "intervalo longo", "From_m": t["Distance"].iloc[i - 1],
+                     "To_m": t["Distance"].iloc[i], "Samples": 2,
+                     "Detail": f"{gaps.iloc[i]:.2f} s sem amostra"})
+    return pd.DataFrame(rows, columns=["Issue", "From_m", "To_m", "Samples", "Detail"])

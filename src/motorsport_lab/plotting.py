@@ -55,6 +55,16 @@ def telemetry_comparison_mpl(tels: dict[str, pd.DataFrame], session=None,
         a = axes[-1]
         a.plot(delta["Distance"], delta["Delta"], color="0.2")
         a.axhline(0, color="0.6", linewidth=.8)
+        anchors = delta.attrs.get("anchors_m", [])
+        if anchors:
+            import numpy as np
+            ys = np.interp(anchors, delta["Distance"], delta["Delta"])
+            a.scatter(anchors, ys, s=36, color="0.2", zorder=3,
+                      label="âncora oficial (início, fim de setor, fim da volta)")
+            a.legend(loc="upper left", fontsize=8, frameon=False)
+        for lo, hi in (delta.attrs.get("low_quality_m") or []):
+            for ax in axes:
+                ax.axvspan(lo, hi, color="#fde2e2", zorder=0)
         names = list(tels)
         a.set_ylabel(f"Δ {names[1]}−{names[0]} (s)" if len(names) > 1 else "Δ (s)")
     labels = {"Speed": "Velocidade (km/h)", "Throttle": "Acelerador (%)",

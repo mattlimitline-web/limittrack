@@ -18,7 +18,7 @@ def synthetic_lap(speed_kmh: np.ndarray, length_m: float = 1000.0, n: int = 201)
     v = np.interp(d, np.linspace(0, length_m, len(speed_kmh)), speed_kmh)
     dt = np.diff(d) / (v[:-1] / 3.6)
     secs = np.concatenate(([0.0], np.cumsum(dt)))
-    return pd.DataFrame({"Distance": d, "Seconds": secs, "Speed": v,
+    return pd.DataFrame({"Distance": d, "RelDistance": d / length_m, "Seconds": secs, "Speed": v,
                          "Throttle": np.where(v > 150, 100.0, 40.0),
                          "Brake": np.zeros(n, dtype=bool), "nGear": np.where(v > 150, 8, 4)})
 
@@ -27,8 +27,8 @@ def test_delta_constant_speed():
     ref = synthetic_lap(np.array([180.0, 180.0]))   # 50 m/s
     comp = synthetic_lap(np.array([144.0, 144.0]))  # 40 m/s
     dl = T.delta_time(ref, comp, step_m=10)
-    # Em 990 m: ref = 19,8 s, comp = 24,75 s → delta = 4,95 s
-    assert dl["Delta"].iloc[-1] == pytest.approx(990 / 40 - 990 / 50, rel=1e-6)
+    # Em 1000 m: ref = 20 s, comp = 25 s → delta = 5 s
+    assert dl["Delta"].iloc[-1] == pytest.approx(1000 / 40 - 1000 / 50, rel=1e-6)
     assert (dl["Delta"].diff().dropna() >= 0).all()
 
 
@@ -74,3 +74,18 @@ def test_corner_min_speed_and_segments():
     # a soma dos trechos tem que ser igual ao delta total
     assert seg["SegmentDelta"].sum() == pytest.approx(dl["Delta"].iloc[-1], rel=1e-6)
     assert (seg["SegmentDelta"] > 0).all()
+
+
+def test_delta_with_sector_anchors_matches_official():
+    """Com âncoras de setor, o delta nas âncoras é igual aos tempos informados."""
+    ref = synthetic_lap(np.array([180.0, 180.0]))
+    comp = synthetic_lap(np.array([170.0, 190.0, 170.0]))
+    # "tempos oficiais" acumulados: ref e comp nos mesmos pontos de 1/3 e 2/3 da volta
+    for tel in (ref, comp):
+        tel.attrs["sector_end_seconds"] = [float(np.interp(1000 / 3, tel["Distance"], tel["Seconds"])),
+                                           float(np.interp(2000 / 3, tel["Distance"], tel["Seconds"]))]
+    comp["Distance"] = comp["Distance"] * 0.99  # distância integrada um pouco diferente
+    dl = T.delta_time(ref, comp, step_m=5)
+    for a, (sr, sc) in zip(dl.attrs["anchors_m"][1:3], zip(ref.attrs["sector_end_seconds"],
+                                                           comp.attrs["sector_end_seconds"])):
+        assert np.interp(a, dl["Distance"], dl["Delta"]) == pytest.approx(sc - sr, abs=2e-3)
