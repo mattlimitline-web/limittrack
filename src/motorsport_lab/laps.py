@@ -142,16 +142,25 @@ def quali_vs_race(quali_laps, race_laps, drivers: list[str], threshold: float = 
 # Comparação volta a volta (classificação)
 # ---------------------------------------------------------------------------
 
-def paired_push_laps(session, ref: str, cmp: str) -> pd.DataFrame:
-    """Pareia as voltas lançadas de dois pilotos pelo número da volta.
+def paired_push_laps(session, ref: str, cmp: str, pair_by: str = "lap",
+                     max_start_gap_s: float = 30.0) -> pd.DataFrame:
+    """Pareia as voltas lançadas de dois pilotos da mesma tentativa (run).
 
-    Na classificação, companheiros de equipe costumam sair juntos, então a
-    volta de mesmo número é a mesma tentativa (run) dos dois. Só entram
-    voltas válidas (com tempo e sem entrada no box) feitas pelos dois.
+    ``pair_by``:
 
+    * ``"lap"``: pelo número da volta. Funciona quando os dois saíram juntos
+      em todas as tentativas e têm a mesma contagem de voltas.
+    * ``"start"``: pelo horário de início da volta (``LapStartTime``), com
+      tolerância de ``max_start_gap_s``. Use quando um piloto fez uma saída a
+      mais e a contagem de voltas ficou diferente.
+
+    Só entram voltas válidas (com tempo e sem entrada no box) feitas pelos dois.
     Retorna a parte da classificação (Q1, Q2, Q3), os tempos e as diferenças
-    ``d*`` = cmp − ref (positivo = ``cmp`` mais lento).
+    ``d*`` = cmp − ref (positivo = ``cmp`` mais lento). Com ``"start"``, a
+    coluna ``LapNumber`` é a volta de ``ref`` e ``LapNumber_cmp`` a de ``cmp``.
     """
+    if pair_by == "start":
+        return _paired_by_start(session, ref, cmp, max_start_gap_s)
     parts = {}
     try:
         for name, q in zip(("Q1", "Q2", "Q3"), session.laps.split_qualifying_sessions()):
@@ -172,6 +181,44 @@ def paired_push_laps(session, ref: str, cmp: str) -> pd.DataFrame:
     m = m[(m["LapTime_ref"] <= best * 1.07) & (m["LapTime_cmp"] <= best * 1.07)]   # só voltas lançadas
     out = pd.DataFrame({"LapNumber": m["LapNumber"].astype(int),
                         "Part": m["LapNumber"].map(parts)})
+    for c in ["LapTime"] + SECTORS:
+        out[f"{c}_ref"] = _seconds(m[f"{c}_ref"])
+        out[f"{c}_cmp"] = _seconds(m[f"{c}_cmp"])
+        out[f"d{c.replace('Time', '')}"] = out[f"{c}_cmp"] - out[f"{c}_ref"]
+    return out.reset_index(drop=True)
+
+
+def _qualifying_parts(session, driver: str) -> dict:
+    parts = {}
+    try:
+        for name, q in zip(("Q1", "Q2", "Q3"), session.laps.split_qualifying_sessions()):
+            if q is not None:
+                for n in q.pick_drivers(driver)["LapNumber"]:
+                    parts[n] = name
+    except Exception:
+        pass
+    return parts
+
+
+def _valid_laps(session, drv):
+    laps = session.laps.pick_drivers(drv).pick_wo_box()
+    if "Deleted" in laps.columns:
+        laps = laps[laps["Deleted"].fillna(False).astype(bool) == False]  # noqa: E712
+    return laps
+
+
+def _paired_by_start(session, ref, cmp, max_gap_s):
+    cols = ["LapNumber", "LapStartTime", "LapTime"] + SECTORS
+    a = _valid_laps(session, ref)[cols].dropna().sort_values("LapStartTime")
+    b = _valid_laps(session, cmp)[cols].dropna().sort_values("LapStartTime")
+    m = pd.merge_asof(pd.DataFrame(a), pd.DataFrame(b), on="LapStartTime", suffixes=("_ref", "_cmp"),
+                      direction="nearest", tolerance=pd.Timedelta(seconds=max_gap_s)).dropna()
+    best = min(m["LapTime_ref"].min(), m["LapTime_cmp"].min())
+    m = m[(m["LapTime_ref"] <= best * 1.07) & (m["LapTime_cmp"] <= best * 1.07)]
+    parts = _qualifying_parts(session, ref)
+    out = pd.DataFrame({"LapNumber": m["LapNumber_ref"].astype(int),
+                        "LapNumber_cmp": m["LapNumber_cmp"].astype(int),
+                        "Part": m["LapNumber_ref"].map(parts)})
     for c in ["LapTime"] + SECTORS:
         out[f"{c}_ref"] = _seconds(m[f"{c}_ref"])
         out[f"{c}_cmp"] = _seconds(m[f"{c}_cmp"])
