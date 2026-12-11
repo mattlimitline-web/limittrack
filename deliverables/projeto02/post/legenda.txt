@@ -1,0 +1,15 @@
+Como Hamilton foi mais rápido que Leclerc em Yas Marina?
+
+Mesmo carro, mesma sessão, pneu macio. 0,165 s de diferença. E a resposta não está numa curva, está no tipo de trecho.
+
+IDENTIFY: Hamilton ganha no S1 e no S2. Leclerc devolve no S3.
+MEASURE: no S1, Leclerc foi mais lento nas 5 tentativas.
+EXPLAIN: nos trechos de pé no fundo, Leclerc tem velocidade máxima menor em quase todas as tentativas. Nas curvas lentas (T1 e T16), ele carrega mais velocidade em 5 de 5.
+VALIDATE: o padrão se sustenta. A causa (mais asa? uso de energia?) os dados públicos não permitem separar.
+COMMUNICATE: Leclerc ganhou nas curvas lentas. Hamilton ganhou nas retas, e as retas valeram mais.
+
+Projeto 02 da LIMITLINE. Compare com o Projeto 01: Hadjar × Verstappen.
+
+Fonte: FastF1 / F1 Live Timing.
+
+#F1 #Formula1 #AbuDhabiGP #Ferrari #Hamilton #Leclerc #Telemetria #MotorsportAnalytics #LIMITLINE
